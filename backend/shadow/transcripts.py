@@ -137,10 +137,35 @@ def download_audio(youtube_id: str, progress: Progress) -> str:
         return ydl.prepare_filename(info)
 
 
+CHUNK_SECONDS = int(os.environ.get("WHISPER_CHUNK_SECONDS", "600"))
+SR = 16000
+
+
+def chunk_bounds(audio, chunk_s: int = CHUNK_SECONDS, search_s: int = 5) -> list[int]:
+    """Sample offsets splitting audio into ~chunk_s pieces, each cut at the
+    quietest 50 ms near the target so no word gets sliced in half."""
+    import numpy as np
+
+    n = len(audio)
+    cuts = [0]
+    pos = chunk_s * SR
+    while pos < n - 60 * SR:  # don't leave a tiny last chunk
+        lo, hi = max(pos - search_s * SR, 0), min(pos + search_s * SR, n)
+        frame = SR // 20
+        k = (hi - lo) // frame
+        win = audio[lo : lo + k * frame].reshape(k, frame)
+        cut = lo + int(np.argmin((win**2).mean(axis=1))) * frame + frame // 2
+        cuts.append(cut)
+        pos = cut + chunk_s * SR
+    cuts.append(n)
+    return cuts
+
+
 def from_whisper(youtube_id: str, duration: float | None, progress: Progress) -> list[Token]:
     path = download_audio(youtube_id, progress)
     progress(0.3, "Loading speech model")
     from faster_whisper import WhisperModel  # heavy import, only when needed
+    from faster_whisper.audio import decode_audio
 
     model = WhisperModel(
         WHISPER_MODEL,
@@ -150,18 +175,25 @@ def from_whisper(youtube_id: str, duration: float | None, progress: Progress) ->
         download_root=str(DATA_DIR / "models"),
     )
     try:
-        segments, info = model.transcribe(
-            path, language="en", word_timestamps=True, vad_filter=True, beam_size=5
-        )
-        total = duration or info.duration or 1
+        progress(0.3, "Preparing audio")
+        audio = decode_audio(path, sampling_rate=SR)  # float32 mono, ~3.8 MB per minute
+        total = len(audio) / SR or duration or 1
+        cuts = chunk_bounds(audio)
         tokens: list[Token] = []
-        for seg in segments:  # generator: transcription happens while iterating
-            for w in seg.words or []:
-                word = w.word.strip()
-                if word:
-                    tokens.append({"w": word, "s": round(w.start, 3), "e": round(w.end, 3)})
-            progress(0.3 + 0.65 * min(seg.end / total, 1), "Transcribing audio")
+        # Long videos are transcribed in chunks: whisper's VAD + feature buffers
+        # for a whole hour of audio blow past the worker's memory limit.
+        for a, b in zip(cuts, cuts[1:]):
+            offset = a / SR
+            segments, _ = model.transcribe(
+                audio[a:b], language="en", word_timestamps=True, vad_filter=True, beam_size=5
+            )
+            for seg in segments:  # generator: transcription happens while iterating
+                for w in seg.words or []:
+                    word = w.word.strip()
+                    if word:
+                        tokens.append({"w": word, "s": round(w.start + offset, 3), "e": round(w.end + offset, 3)})
+                progress(0.3 + 0.65 * min((offset + seg.end) / total, 1), "Transcribing audio")
         return tokens
     finally:
-        del model  # free ~300 MB right away; worker idles at near-zero RAM
+        del model  # free the model right away; worker idles at near-zero RAM
         gc.collect()

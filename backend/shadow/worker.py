@@ -17,6 +17,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(mess
 log = logging.getLogger("worker")
 
 POLL_SECONDS = float(os.environ.get("POLL_SECONDS", "2"))
+MAX_TRIES = 3  # a job that keeps killing the worker (e.g. out of memory) is given up on
 KEEP_AUDIO = os.environ.get("KEEP_AUDIO", "1") == "1"
 
 _stop = False
@@ -35,7 +36,7 @@ def claim_job(conn):
         if not job:
             return None
         conn.execute(
-            "UPDATE jobs SET status='running', progress=0, message='Starting', error=NULL WHERE id=?",
+            "UPDATE jobs SET status='running', progress=0, message='Starting', error=NULL, tries=tries+1 WHERE id=?",
             (job["id"],),
         )
         conn.execute("UPDATE videos SET status='processing' WHERE id=?", (job["video_id"],))
@@ -95,13 +96,28 @@ def run_transcribe(conn, job) -> None:
             f.unlink(missing_ok=True)
 
 
+def recover(conn) -> None:
+    """A crash or restart mid-job leaves it 'running'. Retry it, unless it has
+    already crashed the worker MAX_TRIES times (then it would loop forever)."""
+    with tx(conn):
+        for job in conn.execute("SELECT id, video_id, tries FROM jobs WHERE status='running'").fetchall():
+            if job["tries"] >= MAX_TRIES:
+                log.error("Job %s crashed the worker %s times, giving up", job["id"], job["tries"])
+                conn.execute(
+                    "UPDATE jobs SET status='error', error=? WHERE id=?",
+                    ("The worker stopped while processing this video (out of memory?). Retry to try again.", job["id"]),
+                )
+                conn.execute("UPDATE videos SET status='error' WHERE id=?", (job["video_id"],))
+            else:
+                conn.execute("UPDATE jobs SET status='queued' WHERE id=?", (job["id"],))
+
+
 def main() -> None:
     signal.signal(signal.SIGTERM, _handle_stop)
     signal.signal(signal.SIGINT, _handle_stop)
     init_db()
     conn = connect()
-    # A crash or restart mid-job leaves it 'running'; put it back in the queue.
-    conn.execute("UPDATE jobs SET status='queued' WHERE status='running'")
+    recover(conn)
     log.info("Worker started, polling every %ss", POLL_SECONDS)
 
     while not _stop:

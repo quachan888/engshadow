@@ -25,7 +25,8 @@ Personal English shadowing web app (like the 4You app). Paste a YouTube link, ge
 videos(id, youtube_id, title, duration, status, source[captions|auto_captions|whisper], created_at)
 segments(id, video_id, idx, start, end, text, words_json)
 attempts(id, segment_id, mode, score, recording_path, transcript, created_at)
-jobs(id, video_id, type, status, progress, message, error, created_at)
+jobs(id, video_id, type, status, progress, message, error, tries, created_at)
+practice(video_id, day, seconds)            -- practice time per video per day (Phase 2)
 ```
 
 ## API
@@ -33,8 +34,12 @@ jobs(id, video_id, type, status, progress, message, error, created_at)
 POST /api/videos {url}        → create video + job
 GET  /api/videos              → library
 GET  /api/videos/:id          → status/progress + segments
-POST /api/attempts (audio)    → transcript + word diff + score   (Phase 2)
+POST /api/attempts (multipart: segment_id, mode, audio | text [+ target for cloze]) → transcript + word diff + score
+POST /api/practice {video_id, seconds, day}
+GET  /api/stats
 ```
+
+Status: Phase 1 and Phase 2 built. Scoring runs in the `app` container (faster-whisper, lazy-loaded, unloads after 10 min idle) so a score is one request; transcription stays in `worker`.
 
 ## Phase 1 — core shadowing (build this first)
 1. Paste YouTube link → background job → progress bar.

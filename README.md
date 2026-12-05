@@ -45,25 +45,55 @@ Tests: `cd backend && .venv/bin/python -m pytest -q`
 
 1. Manual English captions (best: human punctuation).
 2. YouTube auto-captions, only if punctuated (`AUTO_CAPTIONS=punctuated|always|never`).
-3. Otherwise: download audio, transcribe with faster-whisper `base.en` int8 on CPU (~435 MB RAM while running, freed after each job).
+3. Otherwise: download audio, transcribe with faster-whisper `base.en` int8 on CPU, in ~10 min chunks so long videos fit in memory (model freed after each job).
 
 Words are then re-segmented into sentences (`backend/shadow/segmenter.py`).
 
-## Keyboard shortcuts (practice page)
+## Practice modes
+
+Switch with the tabs above the transcript, or keys **1–4**.
+
+| Mode | What happens | Scored by |
+| --- | --- | --- |
+| **Shadow** | Line plays → pause → you repeat (recorded) → your take → original | Whisper transcribes your take, word diff vs the line |
+| **Simultaneous** | You speak *along with* the line while it plays (headphones required) | Same as Shadow |
+| **Dictation** | Line plays, text hidden; type what you heard | Word diff of what you typed |
+| **Fill-in** | 1–3 key words per line are blanked; fill them in | Each blank vs its hidden word |
+
+Words come back green (right), yellow underlined (almost: typo / near-miss) or red struck-through (missed).
+Your latest score per line and mode is shown next to it. Practice time and averages are on the **Stats** page.
+
+Scoring runs in the `app` container with faster-whisper (`SCORE_MODEL`, default `base.en`).
+The model loads on the first recording (~1 s) and unloads after 10 idle minutes.
+
+## Keyboard shortcuts
+
+Speaking modes (Shadow / Simultaneous):
 
 | Key | Action |
 | --- | --- |
 | ← / → (A / D) | Previous / next line |
 | Space | Play / pause |
 | R (↓) | Replay current line |
-| S (Enter) | Shadow: listen → record → hear yourself → original. Press again to finish recording early |
+| S (Enter) | Start the drill on this line. While recording: finish early |
 | Esc | Cancel |
-| L / P / N | Loop line / auto-pause after each line / auto-next while shadowing |
+| L / P / N | Loop line / auto-pause after each line / auto-next line after each take |
 | [ / ] | Slower / faster (0.5–1.25×) |
+| 1–4 | Switch mode |
+
+Typing modes (Dictation / Fill-in):
+
+| Key | Action |
+| --- | --- |
+| ↑ / ↓ | Previous / next line (plays it) |
+| Tab | Replay the line |
+| Enter | Check (Fill-in: next blank, then check) · after checking: next line |
+| Esc | Leave the input (then 1–4 switches mode) |
 
 Use headphones when recording.
 
 ## Troubleshooting
 
 - **Video fails with a YouTube/yt-dlp error**: `docker compose restart worker` (it updates yt-dlp on start), then hit Retry.
+- **A video keeps failing with "worker stopped… out of memory?"**: the worker gives up after 3 crashes on the same video. Raise the worker's `mem_limit` or lower `WHISPER_CHUNK_SECONDS`, then Retry.
 - **Mic doesn't work**: must be HTTPS (Tailscale URL) or localhost; allow mic in the browser's site settings.

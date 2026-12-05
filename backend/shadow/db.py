@@ -55,6 +55,15 @@ CREATE TABLE IF NOT EXISTS jobs (
     created_at  TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS jobs_status ON jobs(status, id);
+CREATE INDEX IF NOT EXISTS attempts_segment ON attempts(segment_id, mode, id);
+
+-- Practice time, accumulated by the browser per video per day.
+CREATE TABLE IF NOT EXISTS practice (
+    video_id    INTEGER NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
+    day         TEXT NOT NULL,                    -- YYYY-MM-DD (local time of the browser)
+    seconds     REAL NOT NULL DEFAULT 0,
+    PRIMARY KEY (video_id, day)
+);
 """
 
 
@@ -89,6 +98,16 @@ def tx(conn: sqlite3.Connection):
         raise
 
 
+MIGRATIONS = [
+    # (table, column, definition) added after the first release
+    ("jobs", "tries", "INTEGER NOT NULL DEFAULT 0"),
+]
+
+
 def init_db() -> None:
     with db() as conn:
         conn.executescript(SCHEMA)
+        for table, column, definition in MIGRATIONS:
+            cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
+            if column not in cols:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")

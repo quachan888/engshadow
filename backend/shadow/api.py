@@ -1,15 +1,25 @@
+import datetime as dt
 import json
+import logging
 import os
 import re
+import shutil
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from .db import db, init_db, tx
+from .compare import compare, compare_blanks
+from .db import DATA_DIR, db, init_db, tx
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+
+RECORDINGS_DIR = DATA_DIR / "recordings"
+MODES = {"shadow", "simultaneous", "dictation", "cloze"}
+MAX_UPLOAD = 5 * 1024 * 1024  # ~5 min of opus; a line is a few seconds
 
 
 
@@ -120,6 +130,16 @@ def video_detail(video_id: int):
             'SELECT id, idx, start, "end", text, words_json FROM segments WHERE video_id=? ORDER BY idx',
             (video_id,),
         ).fetchall()
+        # Latest score per (segment, mode), for the badges next to each line.
+        scores: dict[int, dict[str, float]] = {}
+        for r in conn.execute(
+            """SELECT a.segment_id, a.mode, a.score FROM attempts a
+               JOIN segments s ON s.id = a.segment_id
+               WHERE s.video_id = ? AND a.score IS NOT NULL
+               AND a.id = (SELECT MAX(id) FROM attempts WHERE segment_id = a.segment_id AND mode = a.mode)""",
+            (video_id,),
+        ):
+            scores.setdefault(r["segment_id"], {})[r["mode"]] = r["score"]
         video["segments"] = [
             {
                 "id": s["id"],
@@ -128,6 +148,7 @@ def video_detail(video_id: int):
                 "end": s["end"],
                 "text": s["text"],
                 "words": json.loads(s["words_json"]) if s["words_json"] else None,
+                "scores": scores.get(s["id"], {}),
             }
             for s in segs
         ]
@@ -147,7 +168,120 @@ def delete_video(video_id: int):
     with db() as conn:
         get_video(conn, video_id)
         conn.execute("DELETE FROM videos WHERE id=?", (video_id,))
+    shutil.rmtree(RECORDINGS_DIR / str(video_id), ignore_errors=True)
     return {"ok": True}
+
+
+@app.post("/api/attempts")
+def create_attempt(
+    segment_id: int = Form(...),
+    mode: str = Form(...),
+    text: str | None = Form(None),
+    target: str | None = Form(None),
+    audio: UploadFile | None = File(None),
+):
+    """Score an attempt at a line: either a recording (shadow/simultaneous) or typed text.
+
+    For cloze, `target` is the hidden words and `text` the answers, so the score
+    only reflects the blanks (not the words that were visible anyway)."""
+    if mode not in MODES:
+        raise HTTPException(400, f"mode must be one of {sorted(MODES)}")
+    if audio is None and text is None:
+        raise HTTPException(400, "Send either audio or text")
+    with db() as conn:
+        seg = conn.execute('SELECT id, video_id, text FROM segments WHERE id=?', (segment_id,)).fetchone()
+        if not seg:
+            raise HTTPException(404, "Segment not found")
+        cur = conn.execute(
+            "INSERT INTO attempts (segment_id, mode) VALUES (?, ?)", (segment_id, mode)
+        )
+        attempt_id = cur.lastrowid
+
+    recording_path = None
+    try:
+        if audio is not None:
+            data = audio.file.read(MAX_UPLOAD + 1)
+            if len(data) > MAX_UPLOAD:
+                raise HTTPException(413, "Recording too long")
+            ext = {"audio/mp4": "m4a", "audio/ogg": "ogg"}.get((audio.content_type or "").split(";")[0], "webm")
+            folder = RECORDINGS_DIR / str(seg["video_id"])
+            folder.mkdir(parents=True, exist_ok=True)
+            path = folder / f"{attempt_id}.{ext}"
+            path.write_bytes(data)
+            recording_path = str(path.relative_to(DATA_DIR))
+            from .scoring import transcribe  # lazy: keeps faster-whisper out of startup
+
+            text = transcribe(str(path))
+        if mode == "cloze" and target:
+            # one space-separated token per blank, "_" for an empty answer
+            answers = [a if a != "_" else "" for a in (text or "").split(" ")]
+            result = compare_blanks(target.split(), answers)
+        else:
+            result = compare(seg["text"], text or "")
+    except Exception:
+        with db() as conn:
+            conn.execute("DELETE FROM attempts WHERE id=?", (attempt_id,))
+        raise
+
+    with db() as conn:
+        conn.execute(
+            "UPDATE attempts SET score=?, transcript=?, recording_path=? WHERE id=?",
+            (result["score"], text, recording_path, attempt_id),
+        )
+    return {"id": attempt_id, "segment_id": segment_id, "mode": mode, "transcript": text, **result}
+
+
+class Practice(BaseModel):
+    video_id: int
+    seconds: float
+    day: str | None = None  # browser's local date
+
+
+@app.post("/api/practice")
+def add_practice(body: Practice):
+    seconds = min(max(body.seconds, 0), 600)  # one flush never covers more than a few minutes
+    day = body.day if body.day and re.fullmatch(r"\d{4}-\d{2}-\d{2}", body.day) else dt.date.today().isoformat()
+    if seconds:
+        with db() as conn:
+            conn.execute(
+                """INSERT INTO practice (video_id, day, seconds) VALUES (?, ?, ?)
+                   ON CONFLICT(video_id, day) DO UPDATE SET seconds = seconds + excluded.seconds""",
+                (body.video_id, day, seconds),
+            )
+    return {"ok": True}
+
+
+@app.get("/api/stats")
+def stats(days: int = 30):
+    with db() as conn:
+        daily = conn.execute(
+            "SELECT day, SUM(seconds) AS seconds FROM practice GROUP BY day ORDER BY day DESC LIMIT ?",
+            (max(1, min(days, 365)),),
+        ).fetchall()
+        total = conn.execute("SELECT COALESCE(SUM(seconds), 0) FROM practice").fetchone()[0]
+        modes = conn.execute(
+            "SELECT mode, COUNT(*) AS attempts, AVG(score) AS avg_score FROM attempts WHERE score IS NOT NULL GROUP BY mode"
+        ).fetchall()
+        videos = conn.execute(
+            """SELECT v.id, v.youtube_id, v.title,
+                      (SELECT COALESCE(SUM(seconds), 0) FROM practice p WHERE p.video_id = v.id) AS seconds,
+                      COUNT(a.id) AS attempts, AVG(a.score) AS avg_score,
+                      COUNT(DISTINCT a.segment_id) AS lines_practised,
+                      (SELECT COUNT(*) FROM segments WHERE video_id = v.id) AS lines_total,
+                      MAX(a.created_at) AS last_attempt
+               FROM videos v
+               LEFT JOIN segments s ON s.video_id = v.id
+               LEFT JOIN attempts a ON a.segment_id = s.id AND a.score IS NOT NULL
+               GROUP BY v.id
+               HAVING seconds > 0 OR attempts > 0
+               ORDER BY COALESCE(last_attempt, '') DESC, seconds DESC"""
+        ).fetchall()
+    return {
+        "total_seconds": total,
+        "daily": [dict(r) for r in reversed(daily)],
+        "modes": [dict(r) for r in modes],
+        "videos": [dict(r) for r in videos],
+    }
 
 
 @app.get("/api/health")

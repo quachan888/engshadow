@@ -6,7 +6,11 @@ services:
     # Only on localhost: expose to your tailnet with `tailscale serve --bg 8000`
     ports: ["127.0.0.1:8000:8000"]
     volumes: ["./data:/data"]
-    mem_limit: 384m
+    environment:
+      SCORE_MODEL: base.en       # model for scoring recordings (tiny.en = faster, less accurate)
+      SCORE_THREADS: "4"
+      SCORE_IDLE_SECONDS: "600"  # unload the model after 10 min without scoring
+    mem_limit: 1g
 
   worker:
     build: { context: ., target: worker }

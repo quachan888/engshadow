@@ -16,8 +16,10 @@ WORKDIR /srv
 
 # ---------- app ----------
 FROM base AS app
-COPY backend/requirements-app.txt .
-RUN pip install -r requirements-app.txt
+# The app scores recordings itself (faster-whisper), so it needs the worker deps too.
+COPY backend/requirements-app.txt backend/requirements-worker.txt ./
+RUN pip install -r requirements-app.txt -r requirements-worker.txt
+ENV HF_HOME=/data/models
 COPY backend/shadow ./shadow
 COPY --from=web /web/dist ./static
 ENV STATIC_DIR=/srv/static
