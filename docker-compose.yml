@@ -1,0 +1,22 @@
+services:
+  app:
+    build: { context: ., target: app }
+    image: shadowing-app
+    restart: unless-stopped
+    # Only on localhost: expose to your tailnet with `tailscale serve --bg 8000`
+    ports: ["127.0.0.1:8000:8000"]
+    volumes: ["./data:/data"]
+    mem_limit: 384m
+
+  worker:
+    build: { context: ., target: worker }
+    image: shadowing-worker
+    restart: unless-stopped
+    volumes: ["./data:/data"]
+    environment:
+      WHISPER_MODEL: base.en
+      WHISPER_THREADS: "4"       # N95 has 4 cores
+      AUTO_CAPTIONS: punctuated  # punctuated | always | never
+      KEEP_AUDIO: "1"            # keep downloaded audio (needed later for scoring/drills)
+      YTDLP_AUTO_UPDATE: "1"
+    mem_limit: 1536m
