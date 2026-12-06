@@ -10,15 +10,28 @@ docker compose up -d --build
 
 App on `http://localhost:8000`. Data (SQLite, audio, whisper model cache) lives in `./data`.
 
-### Expose over Tailscale (HTTPS, needed for the mic)
+### Expose with Cloudflare Tunnel (Zero Trust)
 
-On the server, once (MagicDNS + HTTPS Certificates enabled in the Tailscale admin):
+Cloudflare gives you HTTPS, which the browser needs for the microphone. Port 8000 is bound to 127.0.0.1 only;
+the tunnel reaches the app over a shared Docker network instead.
 
-```bash
-tailscale serve --bg 8000
-```
+1. On the server, find the network your `cloudflared` container is on:
+   ```bash
+   docker inspect cloudflared --format '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}'
+   ```
+   If it says `host`, skip step 2 and use `http://localhost:8000` as the service URL in step 3.
+2. Tell compose to join it, then restart:
+   ```bash
+   echo "TUNNEL_NETWORK=<network from step 1>" >> .env
+   echo "COMPOSE_FILE=docker-compose.yml:docker-compose.cloudflare.yml" >> .env
+   docker compose up -d
+   ```
+3. In Cloudflare Zero Trust → Networks → Tunnels → your tunnel → **Public hostname** → Add:
+   subdomain e.g. `shadow`, service **HTTP** `engshadow-app:8000`.
+4. **Protect it** (the app has no login of its own): Zero Trust → Access → Applications → Add →
+   Self-hosted, same hostname, policy *Allow* → *Emails* → your email.
 
-Then open `https://<server>.<tailnet>.ts.net`. Port 8000 is bound to 127.0.0.1 only.
+Then open `https://shadow.<your-domain>`.
 
 ### Building on the Mac for the N95 server (amd64)
 

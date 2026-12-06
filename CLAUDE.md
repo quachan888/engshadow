@@ -5,7 +5,7 @@ Personal English shadowing web app (like the 4You app). Paste a YouTube link, ge
 ## Target deployment
 - Production: home Docker server — Intel N95, 6 GB RAM, **no GPU**, Linux amd64.
 - Dev: MacBook Air (Apple Silicon). Images must build for both arm64 and amd64.
-- Access via **Tailscale only**: app listens on port 8000, then on server run `tailscale serve --bg 8000` → `https://<server>.<tailnet>.ts.net` (HTTPS needed for mic). Requires MagicDNS + HTTPS Certificates enabled in Tailscale admin. No Caddy, no public exposure.
+- Access via **Cloudflare Tunnel (Zero Trust)** — not Tailscale. The existing `cloudflared` container reaches the app over a shared Docker network (`docker-compose.cloudflare.yml`, `TUNNEL_NETWORK` in `.env`) at `http://engshadow-app:8000`; host port 8000 stays bound to 127.0.0.1. HTTPS from Cloudflare (needed for mic). Hostname must be protected by a Cloudflare Access policy (the app has no auth). No Caddy, no LAN exposure.
 
 ## Stack
 - Frontend: React + Vite + Tailwind (built and served by FastAPI as static files).

@@ -1,0 +1,21 @@
+# Put the app on the same Docker network as your cloudflared container, so the
+# tunnel can reach it at http://engshadow-app:8000 without publishing any port.
+#
+# On the server:
+#   1. Find cloudflared's network:
+#        docker inspect cloudflared --format '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}'
+#   2. Put it in .env next to docker-compose.yml:
+#        echo "TUNNEL_NETWORK=<that network name>" >> .env
+#        echo "COMPOSE_FILE=docker-compose.yml:docker-compose.cloudflare.yml" >> .env
+#   3. docker compose up -d
+services:
+  app:
+    networks:
+      default:
+      tunnel:
+        aliases: [engshadow-app]
+
+networks:
+  tunnel:
+    external: true
+    name: ${TUNNEL_NETWORK:?set TUNNEL_NETWORK in .env to the cloudflared container's network}

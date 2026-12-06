@@ -3,7 +3,8 @@ services:
     build: { context: ., target: app }
     image: shadowing-app
     restart: unless-stopped
-    # Only on localhost: expose to your tailnet with `tailscale serve --bg 8000`
+    # Localhost only (for curl/debugging on the server). Remote access goes through
+    # the Cloudflare Tunnel: see docker-compose.cloudflare.yml and the README.
     ports: ["127.0.0.1:8000:8000"]
     volumes: ["./data:/data"]
     environment:
